@@ -46,6 +46,9 @@ export default function StatsSheet({ onClose }) {
   const series = dailyTotals(freedLog, days);
   const max = Math.max(1, ...series.map((d) => d.bytes));
   const trend = freedTrend(freedLog);
+  // '~' when a total includes items whose size was only estimated
+  const approx = (sinceMs) => (freedLog.some((e) => e.t >= sinceMs && (e.sizesMeasured ?? e.count) < e.count) ? '~' : '');
+  const [openedAt] = useState(() => Date.now());
 
   const chooseMode = async (mode) => {
     if (mode === study.mode) return;
@@ -95,8 +98,8 @@ export default function StatsSheet({ onClose }) {
           <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
             <Text style={styles.heading}>Space freed</Text>
             <View style={styles.statsRow}>
-              <View style={styles.stat}><Text style={styles.statValue}>{fmtBytes(trend.last7)}</Text><Text style={styles.statLabel}>last 7 days</Text></View>
-              <View style={styles.stat}><Text style={styles.statValue}>{fmtBytes(trend.total)}</Text><Text style={styles.statLabel}>all time</Text></View>
+              <View style={styles.stat}><Text style={styles.statValue}>{approx(openedAt - 7 * 86400000)}{fmtBytes(trend.last7)}</Text><Text style={styles.statLabel}>last 7 days</Text></View>
+              <View style={styles.stat}><Text style={styles.statValue}>{approx(0)}{fmtBytes(trend.total)}</Text><Text style={styles.statLabel}>all time</Text></View>
               <View style={styles.stat}><Text style={styles.statValue}>{freedLog.reduce((n, e) => n + (e.count ?? 0), 0)}</Text><Text style={styles.statLabel}>items deleted</Text></View>
             </View>
             <View style={styles.chips}>
