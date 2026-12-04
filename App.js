@@ -805,24 +805,37 @@ export default function App() {
     return { assets: found, endCursor: after, hasNextPage: hasNext };
   }, []);
 
-  // Largest-first order: list the whole deck once per deck load, sort it by the indexed
+  // Largest-first order: list the whole deck once per session, sort it by the indexed
   // file sizes (estimated from resolution until measured), then page through that list.
+  const listingCacheRef = useRef(new Map());
+  const listingEpochRef = useRef(0);
+  const [sortProgress, setSortProgress] = useState(0);
   const fetchBySize = useCallback(async (generation, isStale, select, album, reviewed, deck) => {
     let order = sizeOrderRef.current;
     if (!order || order.generation !== generation) {
-      const list = [];
-      let after;
-      let hasNext = true;
-      while (hasNext) {
-        const media = await MediaLibrary.getAssetsAsync({
-          first: 500, mediaType: 'photo', album: album ?? undefined,
-          sortBy: [[MediaLibrary.SortBy.creationTime, false]], after,
-        });
-        if (isStale()) return null;
-        list.push(...media.assets.filter(a => !reviewed.has(a.id)));
-        after = media.endCursor;
-        hasNext = media.hasNextPage;
+      // The full listing is the slow part, so it's kept for the session per album
+      const key = album?.id ?? album ?? 'library';
+      let listing = listingCacheRef.current.get(key);
+      if (!listing) {
+        listing = [];
+        const epoch = listingEpochRef.current;
+        let after;
+        let hasNext = true;
+        while (hasNext) {
+          const media = await MediaLibrary.getAssetsAsync({
+            first: 500, mediaType: 'photo', album: album ?? undefined,
+            sortBy: [[MediaLibrary.SortBy.creationTime, false]], after,
+          });
+          if (isStale()) return null;
+          listing.push(...media.assets);
+          setSortProgress(listing.length);
+          after = media.endCursor;
+          hasNext = media.hasNextPage;
+        }
+        // Not cached if the library may have changed while it was being listed
+        if (epoch === listingEpochRef.current) listingCacheRef.current.set(key, listing);
       }
+      const list = listing.filter(a => !reviewed.has(a.id));
       if (IS_IOS && deck === 'downloads') {
         try {
           const folder = await getSavedFolder();
@@ -1265,6 +1278,7 @@ export default function App() {
     setHasNextPage(true);
     setEndCursor(null);
     setPhotosLoaded(false);
+    setSortProgress(0);
     resetOverlays();
     loadMorePhotos();
   }, [stashTrashed, commitHistory, resetOverlays, loadMorePhotos]);
@@ -1296,6 +1310,8 @@ export default function App() {
     lifecycleRef.current = {
       foreground: () => {
         advisorCheckedRef.current = false;
+        listingEpochRef.current += 1;
+        listingCacheRef.current.clear();
         if (hasPermission) {
           startIndexer();
           if (photosLoaded) runAdvisor();
@@ -1456,6 +1472,7 @@ export default function App() {
             for (const c of kept) trashCacheRef.current[mode].set(c.asset.id, c);
             if (isPhoto) {
               setTrashQueue(result.failed); setTrashSizeBytes(result.failedBytes); setSwipeHistory([]);
+              listingEpochRef.current += 1;
               listingCacheRef.current.clear();
             } else {
               setVideoTrashQueue(result.failed); setVideoTrashSizeBytes(result.failedBytes); setVideoSwipeHistory([]);
@@ -1604,7 +1621,8 @@ export default function App() {
         {resetting ? (
           <SplashScreen icon="refresh" message="Finding photos to bring back…" pulse />
         ) : mediaMode === 'photo' && !photosLoaded ? (
-          <SplashScreen icon="images-outline" message="Loading photos…" pulse />
+          <SplashScreen icon="images-outline" message="Loading photos…" pulse
+            subtitle={photoSort === 'largest' && sortProgress > 0 ? `Sorting by size · ${sortProgress.toLocaleString()} photos listed` : undefined} />
         ) : mediaMode === 'photo' && photos.length === 0 ? (
           <SplashScreen icon="images-outline" message={albumEmpty ? albumEmpty.message : emptyDeckMessage} subtitle={emptyDeckSubtitle} />
         ) : mediaMode === 'video' && !videosLoaded ? (
