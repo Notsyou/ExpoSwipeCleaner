@@ -23,6 +23,7 @@ import EmbedderHost from './components/EmbedderHost';
 import StatsSheet from './components/StatsSheet';
 import { decide, loadAdvisorState, recordActed, recordDismissed, recordShown, RULES as ADVISOR_RULES } from './lib/advisor';
 import { deleteRows, estimateSize, getSizes } from './lib/db';
+import { splitDeleted } from './lib/deleteTotals';
 import { flushEvents, logEvent } from './lib/events';
 import { appendFreed } from './lib/freedLog';
 import { clusterIdOf, isInCluster, onIndexProgress, setBusyProbe, startIndexer, stopIndexer } from './lib/indexer';
@@ -981,10 +982,12 @@ export default function App() {
   // The Swiper passes the swiped card itself; prefer it over an index lookup,
   // which can be off by a trim chunk while a trim is in flight.
   const handleSwipeLeft = useCallback((swiperIndex, card) => {
+    // The panel's info can still belong to the previous card after a quick swipe
+    const sizeFor = (id) => (activeAssetInfoRef.current?.id === id ? activeAssetInfoRef.current.fileSize ?? 0 : 0);
     if (mediaModeRef.current === 'photo') {
       const photo = card ?? photosRef.current[swiperIndex];
       if (!photo?.id) return;
-      const fileSize = activeAssetInfoRef.current?.fileSize ?? 0;
+      const fileSize = sizeFor(photo.id);
       setTrashQueue(prev => {
         if (prev.includes(photo.id)) return prev; // guard against double-fire
         return [...prev, photo.id];
@@ -996,7 +999,7 @@ export default function App() {
     } else {
       const video = card ?? videosRef.current[swiperIndex];
       if (!video?.id) return;
-      const fileSize = activeAssetInfoRef.current?.fileSize ?? 0;
+      const fileSize = sizeFor(video.id);
       setVideoTrashQueue(prev => {
         if (prev.includes(video.id)) return prev;
         return [...prev, video.id];
@@ -1400,16 +1403,15 @@ export default function App() {
   const measureQueue = useCallback(async (mode, queue) => {
     const history = mode === 'photo' ? swipeHistoryRef.current : videoSwipeHistoryRef.current;
     const indexed = await getSizes(queue).catch(() => new Map());
-    let bytes = 0;
-    let known = 0;
+    const sizes = new Map();
     for (const id of queue) {
       let size = history.find(h => h.assetId === id && h.dir === 'left')?.fileSize
         || trashCacheRef.current[mode].get(id)?.fileSize || 0;
       if (!size && indexed.get(id)?.known) size = indexed.get(id).size;
       if (!size) size = (await fetchAssetInfo(id))?.fileSize || 0;
-      if (size) { bytes += size; known++; } else bytes += indexed.get(id)?.size ?? 0;
+      sizes.set(id, size ? { bytes: size, measured: true } : { bytes: indexed.get(id)?.size ?? 0, measured: false });
     }
-    return { bytes, known };
+    return sizes;
   }, []);
 
   const handleEmptyTrash = useCallback(() => {
@@ -1420,26 +1422,40 @@ export default function App() {
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: async () => {
           try {
-            const freed = await measureQueue(isPhoto ? 'photo' : 'video', queue);
+            const mode = isPhoto ? 'photo' : 'video';
+            // Measured first: a deleted file can no longer be read
+            const sizes = await measureQueue(mode, queue);
             // Files-app items are plain files; the rest go through the photo library
             const libraryIds = queue.filter(id => !isFileAsset(id));
-            if (libraryIds.length) await MediaLibrary.deleteAssetsAsync(libraryIds);
-            deleteFileAssets(queue.filter(isFileAsset));
-            const mode = isPhoto ? 'photo' : 'video';
-            commitHistory(mode);
-            trashCacheRef.current[mode].clear();
-            if (isPhoto) {
-              setTrashQueue([]); setTrashSizeBytes(0); setSwipeHistory([]);
-            } else {
-              setVideoTrashQueue([]); setVideoTrashSizeBytes(0); setVideoSwipeHistory([]);
+            // Rejects when the system prompt is cancelled; some platforms resolve false
+            if (libraryIds.length && await MediaLibrary.deleteAssetsAsync(libraryIds) === false) {
+              throw new Error('library delete refused');
             }
+            const result = splitDeleted(queue, deleteFileAssets(queue.filter(isFileAsset)), sizes);
+            commitHistory(mode);
+            // Anything that couldn't be deleted stays in the trash queue
+            const kept = result.failed.map(id => trashCacheRef.current[mode].get(id)).filter(Boolean)
+              .map(c => ({ ...c, fileSize: sizes.get(c.asset.id)?.bytes ?? c.fileSize }));
+            trashCacheRef.current[mode].clear();
+            for (const c of kept) trashCacheRef.current[mode].set(c.asset.id, c);
+            if (isPhoto) {
+              setTrashQueue(result.failed); setTrashSizeBytes(result.failedBytes); setSwipeHistory([]);
+              listingCacheRef.current.clear();
+            } else {
+              setVideoTrashQueue(result.failed); setVideoTrashSizeBytes(result.failedBytes); setVideoSwipeHistory([]);
+            }
+            if (result.failed.length) {
+              Alert.alert("Some items weren't deleted",
+                `${result.failed.length} of ${queue.length} couldn't be deleted and stay in the trash. For Files-app items, try picking the folder again.`);
+            }
+            if (!result.deleted.length) return;
             const entry = {
-              bytes: freed.bytes, count: queue.length, mode, sizesMeasured: freed.known,
+              bytes: result.bytes, count: result.deleted.length, mode, sizesMeasured: result.known,
               deck: isPhoto ? photoDeckRef.current : 'videos', sort: isPhoto ? photoSortRef.current : 'newest',
             };
             appendFreed(entry);
             logEvent('bytes_freed', entry);
-            deleteRows(queue).then(() => updateSummary(true));
+            deleteRows(result.deleted).then(() => updateSummary(true));
           } catch {
             Alert.alert('Error', "Couldn't delete. Check permissions.");
           }
