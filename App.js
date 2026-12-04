@@ -401,7 +401,8 @@ export default function App() {
   const pinchEndRef = useRef(null);
   const onPinchStateChange = useCallback((e) => {
     const { state } = e.nativeEvent;
-    if (state === State.BEGAN || state === State.ACTIVE) {
+    // Only ACTIVE: BEGAN can fire for a single finger, which would block ordinary swipes
+    if (state === State.ACTIVE) {
       clearTimeout(pinchEndRef.current);
       setPinching(true);
     } else if (state === State.END || state === State.CANCELLED || state === State.FAILED) {
