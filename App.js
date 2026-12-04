@@ -181,10 +181,12 @@ const CardEntrance = ({ children }) => {
 
 // ─── PhotoCard ────────────────────────────────────────────────────────────────
 // Memoized so unrelated app state doesn't re-render the whole card stack.
-const PhotoCard = memo(({ card }) => (
+const PhotoCard = memo(({ card, zoom }) => (
   <CardEntrance>
     <View style={styles.card}>
-      <Image source={{ uri: card.uri }} style={styles.cardImage} contentFit="contain" transition={120} cachePolicy="memory-disk" />
+      <Animated.View style={[styles.cardImage, zoom && { transform: [{ scale: zoom }] }]}>
+        <Image source={{ uri: card.uri }} style={styles.cardImage} contentFit="contain" transition={120} cachePolicy="memory-disk" />
+      </Animated.View>
       {card.labels && (
         <View style={styles.labelRow} pointerEvents="none">
           {[card.labels.source, card.labels.duplicate].map(label => (
@@ -390,9 +392,23 @@ export default function App() {
   const hintShownRef = useRef(false);
 
   // ── Pinch-to-zoom (photos) ─────────────────────────────────────────────────
-  const zoomScaleRef = useRef(1);
-  const baseScaleRef = useRef(1);
-  const pinchRef = useRef(null);
+  // Zooms the front card while two fingers are down, then springs back
+  const [pinchScale] = useState(() => new Animated.Value(1));
+  const [zoom] = useState(() => pinchScale.interpolate({ inputRange: [1, 4], outputRange: [1, 4], extrapolate: 'clamp' }));
+  const [onPinch] = useState(() => Animated.event([{ nativeEvent: { scale: pinchScale } }], { useNativeDriver: true }));
+  // Swiping is off during a pinch, so lifting the fingers can't trash or keep the card
+  const [pinching, setPinching] = useState(false);
+  const pinchEndRef = useRef(null);
+  const onPinchStateChange = useCallback((e) => {
+    const { state } = e.nativeEvent;
+    if (state === State.BEGAN || state === State.ACTIVE) {
+      clearTimeout(pinchEndRef.current);
+      setPinching(true);
+    } else if (state === State.END || state === State.CANCELLED || state === State.FAILED) {
+      Animated.spring(pinchScale, { toValue: 1, useNativeDriver: true }).start();
+      pinchEndRef.current = setTimeout(() => setPinching(false), 250);
+    }
+  }, [pinchScale]);
 
   // ── Video scrub / pause ────────────────────────────────────────────────────
   const [isVideoPaused, setIsVideoPaused] = useState(false);
@@ -1600,7 +1616,8 @@ export default function App() {
         ) : allSwiped ? (
           <SplashScreen icon="checkmark-circle" message="All caught up!" subtitle={mediaMode === 'photo' && typeFiltered ? 'Try another file type' : 'Nothing left to review'} />
         ) : (
-          <Animated.View style={{ width: SCREEN_WIDTH, height: CARD_HEIGHT, alignItems: 'center', justifyContent: 'center', transform: [{ translateX: hintAnim }] }}>
+          <PinchGestureHandler enabled={mediaMode === 'photo'} onGestureEvent={onPinch} onHandlerStateChange={onPinchStateChange}>
+          <Animated.View collapsable={false} style={{ width: SCREEN_WIDTH, height: CARD_HEIGHT, alignItems: 'center', justifyContent: 'center', transform: [{ translateX: hintAnim }] }}>
           <Swiper
             key={mediaMode}
             ref={swiperRef}
@@ -1630,7 +1647,7 @@ export default function App() {
                   </CardEntrance>
                 );
               }
-              return <PhotoCard card={card} />;
+              return <PhotoCard card={card} zoom={cardIdx === cardIndex ? zoom : null} />;
             }}
             onSwiped={handleSwiped}
             onSwipedLeft={handleSwipeLeft}
@@ -1649,27 +1666,10 @@ export default function App() {
             outputCardOpacityRangeX={[0.75, 1, 1, 1, 0.75]}
             containerStyle={styles.swiperContainer}
             cardStyle={{ top: 0, left: 16, right: 16, bottom: 0 }}
+            disableLeftSwipe={pinching}
+            disableRightSwipe={pinching}
           />
           </Animated.View>
-        )}
-
-        {mediaMode === 'photo' && !allSwiped && (
-          <PinchGestureHandler
-            ref={pinchRef}
-            onGestureEvent={(e) => {
-              zoomScaleRef.current = Math.max(1, Math.min(4, baseScaleRef.current * e.nativeEvent.scale));
-            }}
-            onHandlerStateChange={(e) => {
-              if (e.nativeEvent.state === State.END || e.nativeEvent.state === State.CANCELLED) {
-                baseScaleRef.current = zoomScaleRef.current < 1.15 ? 1 : zoomScaleRef.current;
-                zoomScaleRef.current = baseScaleRef.current;
-              }
-            }}
-          >
-            <Animated.View
-              style={styles.cardOverlay}
-              pointerEvents="box-none"
-            />
           </PinchGestureHandler>
         )}
 
@@ -1842,14 +1842,6 @@ const styles = StyleSheet.create({
   scrubBarContainer: {
     position: 'absolute', bottom: 16, left: 16, right: 16,
     alignItems: 'center',
-  },
-
-  cardOverlay: {
-    position: 'absolute',
-    width: SCREEN_WIDTH - 32,
-    height: CARD_HEIGHT,
-    borderRadius: 22,
-    alignSelf: 'center',
   },
 
   videoControlsOverlay: {
