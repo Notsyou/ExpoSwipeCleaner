@@ -30,7 +30,7 @@ Built with [Expo](https://expo.dev) (SDK 58, React Native 0.88).
 - **Source labels:** chips at the bottom right of each photo show where it came from (screenshot / camera / download / pictures / other) and whether it has a duplicate.
 - **Metadata panel:** file size, resolution and date for the current item.
 - **On-device analysis:** while the app is open it measures every file's size and runs a MobileNetV3-Small model on each photo (classifier + near-duplicate search). Nothing is uploaded. See [On-device ML and storage advisory](#on-device-ml-and-storage-advisory).
-- **Smart tips (launch banner):** when the library has lots of screenshots, repeat shots or big files, a tip appears when you open the app. A 24-hour reminder notification covers days you don't open it.
+- **Smart tips (launch banner):** when the library has lots of screenshots, repeat shots or big files, a tip appears when you open the app. A 24-hour reminder notification covers days you don't open it; it quotes the recoverable space from your last session when there is enough data.
 - **Stats sheet:** tap the storage pill for space freed per day (7/30 days), analysis progress, study mode and CSV export.
 
 ---
